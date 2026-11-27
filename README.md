@@ -182,6 +182,23 @@ func main() {
 
 It is not necessary to call `gltf.RegisterExtension` for built-in extensions, as these auto-register themselves when the package is initialized.
 
+##### KHR_animation_pointer
+
+The [ext/animationpointer](ext/animationpointer) package implements a restricted subset of `KHR_animation_pointer`: animation channels whose pointer targets `baseColorFactor`, `metallicFactor` or `roughnessFactor` of a PBR metallic-roughness material. The extension is parsed and written back like any other extension, while `MaterialAnimations` validates the pointer channels and `Evaluate` resolves a channel at a given time in seconds using the sampler `STEP` and `LINEAR` interpolations:
+
+```go
+import "github.com/qmuntal/gltf/ext/animationpointer"
+
+func materialColorAt(doc *gltf.Document, t float64) ([4]float64, error) {
+    channels, err := animationpointer.MaterialAnimations(doc)
+    if err != nil {
+        return [4]float64{}, err
+    }
+    v, err := animationpointer.Evaluate(doc, channels[0], t)
+    return v.([4]float64), err
+}
+```
+
 #### External extension
 
 This list is the list of known extensions implemented in other modules:
