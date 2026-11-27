@@ -14,6 +14,31 @@ func ExampleOpen() {
 	fmt.Print(doc.Asset)
 }
 
+func ExampleBlendPoses() {
+	doc := &gltf.Document{
+		Nodes: []*gltf.Node{{}, {}},
+	}
+	idle := gltf.Pose{
+		0: {Translation: &[3]float64{0, 0, 0}, Scale: &[3]float64{1, 1, 1}},
+	}
+	run := gltf.Pose{
+		0: {Translation: &[3]float64{8, 0, 0}, Scale: &[3]float64{3, 3, 3}},
+	}
+	blended, err := gltf.BlendPoses(doc, idle, run, 0.25)
+	if err != nil {
+		panic(err)
+	}
+	world, err := blended.WorldMatrix(doc, 0)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(*blended[0].Translation, *blended[0].Scale)
+	fmt.Println(world[12], world[13], world[14])
+	// Output:
+	// [2 0 0] [1.5 1.5 1.5]
+	// 2 0 0
+}
+
 func ExampleSave() {
 	doc := &gltf.Document{
 		Accessors: []*gltf.Accessor{

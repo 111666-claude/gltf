@@ -56,6 +56,18 @@ All optional properties whose default value does not match with the golang type 
   - `gltf.Index(1)`
   - `gltf.Float(0.5)`
 
+### Blending node poses
+
+[gltf.BlendPoses](https://pkg.go.dev/github.com/qmuntal/gltf#BlendPoses) mixes two poses sampled from a node hierarchy, which is useful for cross-fading between animations (for example, from idle to run) in a previewer that already has both sampled poses:
+
+```go
+start, _ := gltf.BlendPoses(doc, idlePose, runPose, 0.25)
+// start[0].Matrix() can be composed with its parent matrices to obtain
+// the world transform of node 0 at that blend weight.
+```
+
+A [gltf.Pose](https://pkg.go.dev/github.com/qmuntal/gltf#Pose) maps node indices to [gltf.NodePose](https://pkg.go.dev/github.com/qmuntal/gltf#NodePose) values. Each `NodePose` is a partial TRS transform: a nil component falls back to the node value in the document. Translations and scales are interpolated linearly, rotations are interpolated along the shortest arc and normalized, so `q` and `-q` are equivalent. The document and both input poses are never modified.
+
 ### Reading a document
 
 A [gltf.Document](https://pkg.go.dev/github.com/qmuntal/gltf#Document) can be decoded from any `io.Reader` by using [gltf.Decoder](https://pkg.go.dev/github.com/qmuntal/gltf#Decoder):
