@@ -738,3 +738,206 @@ type errReader struct{}
 func (r *errReader) Read(p []byte) (int, error) {
 	return 0, errors.New("")
 }
+
+func TestWriteSparseAccessor(t *testing.T) {
+	doc := gltf.NewDocument()
+	index, err := modeler.WriteSparseAccessor(doc, gltf.TargetArrayBuffer, 4, []uint32{2}, [][3]float32{{1, 2, 3}})
+	if err != nil {
+		t.Fatalf("WriteSparseAccessor() got error = %v", err)
+	}
+	acr := doc.Accessors[index]
+	wantAcr := &gltf.Accessor{
+		ComponentType: gltf.ComponentFloat,
+		Type:          gltf.AccessorVec3,
+		Count:         4,
+		Min:           []float64{0, 0, 0},
+		Max:           []float64{1, 2, 3},
+		Sparse: &gltf.Sparse{
+			Count: 1,
+			Indices: gltf.SparseIndices{
+				BufferView:    0,
+				ComponentType: gltf.ComponentUbyte,
+			},
+			Values: gltf.SparseValues{
+				BufferView: 1,
+			},
+		},
+	}
+	if diff := deep.Equal(acr, wantAcr); diff != nil {
+		t.Errorf("WriteSparseAccessor() accessor = %v", diff)
+	}
+	for i, bv := range doc.BufferViews {
+		if bv.ByteOffset%4 != 0 {
+			t.Errorf("WriteSparseAccessor() bufferView %d byteOffset = %d, want 4-byte aligned", i, bv.ByteOffset)
+		}
+	}
+	want := [][3]float32{{0, 0, 0}, {0, 0, 0}, {1, 2, 3}, {0, 0, 0}}
+	got, err := modeler.ReadAccessor(doc, acr, nil)
+	if err != nil {
+		t.Fatalf("ReadAccessor() got error = %v", err)
+	}
+	if diff := deep.Equal(got, want); diff != nil {
+		t.Errorf("ReadAccessor() = %v", diff)
+	}
+}
+
+func TestWriteSparseAccessor_RoundTrip(t *testing.T) {
+	build := func() *gltf.Document {
+		doc := gltf.NewDocument()
+		if _, err := modeler.WriteSparseAccessor(doc, gltf.TargetArrayBuffer, 4, []uint32{2}, [][3]float32{{1, 2, 3}}); err != nil {
+			t.Fatalf("WriteSparseAccessor() got error = %v", err)
+		}
+		return doc
+	}
+	want := [][3]float32{{0, 0, 0}, {0, 0, 0}, {1, 2, 3}, {0, 0, 0}}
+	t.Run("GLB", func(t *testing.T) {
+		buf := new(bytes.Buffer)
+		e := gltf.NewEncoder(buf)
+		e.AsBinary = true
+		if err := e.Encode(build()); err != nil {
+			t.Fatalf("Encode() got error = %v", err)
+		}
+		doc := new(gltf.Document)
+		if err := gltf.NewDecoder(buf).Decode(doc); err != nil {
+			t.Fatalf("Decode() got error = %v", err)
+		}
+		got, err := modeler.ReadAccessor(doc, doc.Accessors[0], nil)
+		if err != nil {
+			t.Fatalf("ReadAccessor() got error = %v", err)
+		}
+		if diff := deep.Equal(got, want); diff != nil {
+			t.Errorf("ReadAccessor() = %v", diff)
+		}
+	})
+	t.Run("JSON", func(t *testing.T) {
+		buf := new(bytes.Buffer)
+		e := gltf.NewEncoder(buf)
+		e.AsBinary = false
+		if err := e.Encode(build()); err != nil {
+			t.Fatalf("Encode() got error = %v", err)
+		}
+		doc := new(gltf.Document)
+		if err := gltf.NewDecoder(buf).Decode(doc); err != nil {
+			t.Fatalf("Decode() got error = %v", err)
+		}
+		got, err := modeler.ReadAccessor(doc, doc.Accessors[0], nil)
+		if err != nil {
+			t.Fatalf("ReadAccessor() got error = %v", err)
+		}
+		if diff := deep.Equal(got, want); diff != nil {
+			t.Errorf("ReadAccessor() = %v", diff)
+		}
+	})
+}
+
+func TestWriteSparseAccessorWithBase(t *testing.T) {
+	doc := gltf.NewDocument()
+	base := [][3]float32{{1, 1, 1}, {2, 2, 2}, {3, 3, 3}, {4, 4, 4}}
+	index, err := modeler.WriteSparseAccessorWithBase(doc, gltf.TargetArrayBuffer, base, []uint32{2}, [][3]float32{{-1, -2, -3}})
+	if err != nil {
+		t.Fatalf("WriteSparseAccessorWithBase() got error = %v", err)
+	}
+	acr := doc.Accessors[index]
+	if acr.BufferView == nil {
+		t.Fatal("WriteSparseAccessorWithBase() accessor has no base bufferView")
+	}
+	if diff := deep.Equal(acr.Min, []float64{-1, -2, -3}); diff != nil {
+		t.Errorf("WriteSparseAccessorWithBase() min = %v", diff)
+	}
+	if diff := deep.Equal(acr.Max, []float64{4, 4, 4}); diff != nil {
+		t.Errorf("WriteSparseAccessorWithBase() max = %v", diff)
+	}
+	want := [][3]float32{{1, 1, 1}, {2, 2, 2}, {-1, -2, -3}, {4, 4, 4}}
+	got, err := modeler.ReadAccessor(doc, acr, nil)
+	if err != nil {
+		t.Fatalf("ReadAccessor() got error = %v", err)
+	}
+	if diff := deep.Equal(got, want); diff != nil {
+		t.Errorf("ReadAccessor() = %v", diff)
+	}
+
+	// Round-trip as GLB.
+	buf := new(bytes.Buffer)
+	if err := gltf.NewEncoder(buf).Encode(doc); err != nil {
+		t.Fatalf("Encode() got error = %v", err)
+	}
+	doc2 := new(gltf.Document)
+	if err := gltf.NewDecoder(buf).Decode(doc2); err != nil {
+		t.Fatalf("Decode() got error = %v", err)
+	}
+	got, err = modeler.ReadAccessor(doc2, doc2.Accessors[index], nil)
+	if err != nil {
+		t.Fatalf("ReadAccessor() got error = %v", err)
+	}
+	if diff := deep.Equal(got, want); diff != nil {
+		t.Errorf("ReadAccessor() after GLB round-trip = %v", diff)
+	}
+}
+
+func TestWriteSparseAccessor_IndexComponentType(t *testing.T) {
+	tests := []struct {
+		name    string
+		indices []uint32
+		want    gltf.ComponentType
+	}{
+		{"ubyte", []uint32{2, 255}, gltf.ComponentUbyte},
+		{"ushort", []uint32{2, 256}, gltf.ComponentUshort},
+		{"ushort-max", []uint32{2, 65535}, gltf.ComponentUshort},
+		{"uint", []uint32{2, 65536}, gltf.ComponentUint},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := gltf.NewDocument()
+			count := int(tt.indices[len(tt.indices)-1]) + 1
+			values := make([]float32, len(tt.indices))
+			index, err := modeler.WriteSparseAccessor(doc, gltf.TargetNone, count, tt.indices, values)
+			if err != nil {
+				t.Fatalf("WriteSparseAccessor() got error = %v", err)
+			}
+			if got := doc.Accessors[index].Sparse.Indices.ComponentType; got != tt.want {
+				t.Errorf("WriteSparseAccessor() indices component type = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestWriteSparseAccessor_Error(t *testing.T) {
+	tests := []struct {
+		name    string
+		count   int
+		indices []uint32
+		values  any
+	}{
+		{"zero count", 0, []uint32{0}, []float32{1}},
+		{"empty indices", 4, []uint32{}, []float32{}},
+		{"length mismatch", 4, []uint32{1, 2}, []float32{1}},
+		{"index out of range", 4, []uint32{4}, []float32{1}},
+		{"not increasing", 10, []uint32{3, 2}, []float32{1, 2}},
+		{"duplicated", 10, []uint32{2, 2}, []float32{1, 2}},
+		{"invalid values type", 4, []uint32{2}, []struct{}{}},
+		{"values not a slice", 4, []uint32{2}, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := gltf.NewDocument()
+			if _, err := modeler.WriteSparseAccessor(doc, gltf.TargetNone, tt.count, tt.indices, tt.values); err == nil {
+				t.Error("WriteSparseAccessor() expected error, got nil")
+			}
+		})
+	}
+}
+
+func TestWriteSparseAccessorWithBase_Error(t *testing.T) {
+	doc := gltf.NewDocument()
+	if _, err := modeler.WriteSparseAccessorWithBase(doc, gltf.TargetNone, 1, []uint32{0}, []float32{1}); err == nil {
+		t.Error("WriteSparseAccessorWithBase() with non-slice base expected error, got nil")
+	}
+	doc = gltf.NewDocument()
+	if _, err := modeler.WriteSparseAccessorWithBase(doc, gltf.TargetNone, []float32{1, 2}, []uint32{0}, [][2]float32{{1, 2}}); err == nil {
+		t.Error("WriteSparseAccessorWithBase() with mismatched base type expected error, got nil")
+	}
+	doc = gltf.NewDocument()
+	if _, err := modeler.WriteSparseAccessorWithBase(doc, gltf.TargetNone, []float32{1, 2}, []uint32{2}, []float32{1}); err == nil {
+		t.Error("WriteSparseAccessorWithBase() with out of range index expected error, got nil")
+	}
+}

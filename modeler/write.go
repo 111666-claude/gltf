@@ -299,6 +299,213 @@ func WriteBufferViewInterleaved(doc *gltf.Document, data ...any) (int, error) {
 	return writeBufferViews(doc, gltf.TargetArrayBuffer, data...)
 }
 
+// WriteSparseAccessor adds a new sparse Accessor to doc
+// and fills the last buffer with the sparse indices and values data.
+// The accessor has no base buffer view, so the elements
+// not referenced by indices are initialized to zero.
+//
+// count is the total number of elements referenced by the accessor.
+// indices must be strictly increasing, without duplicated elements,
+// and all its elements must be less than count.
+// values must be a slice with the same length as indices.
+// The component type of the indices is selected to be the
+// smallest unsigned integer type that can store the maximum index.
+//
+// If success it returns the index of the new accessor.
+func WriteSparseAccessor(doc *gltf.Document, target gltf.Target, count int, indices []uint32, values any) (int, error) {
+	return writeSparseAccessor(doc, target, nil, count, indices, values)
+}
+
+// WriteSparseAccessorWithBase adds a new sparse Accessor to doc
+// with a dense base and fills the last buffer with the base,
+// the sparse indices and the values data.
+// The elements not referenced by indices are initialized with the base data.
+//
+// base must be a slice of the same element type as values.
+// indices must be strictly increasing, without duplicated elements,
+// and all its elements must be less than the base length.
+// values must be a slice with the same length as indices.
+//
+// If success it returns the index of the new accessor.
+func WriteSparseAccessorWithBase(doc *gltf.Document, target gltf.Target, base any, indices []uint32, values any) (int, error) {
+	v := reflect.ValueOf(base)
+	if !v.IsValid() || v.Kind() != reflect.Slice {
+		return 0, fmt.Errorf("gltf: sparse base must be a slice but got %T", base)
+	}
+	return writeSparseAccessor(doc, target, base, v.Len(), indices, values)
+}
+
+func writeSparseAccessor(doc *gltf.Document, target gltf.Target, base any, count int, indices []uint32, values any) (int, error) {
+	c, t, err := checkSparseValues(count, indices, values)
+	if err != nil {
+		return 0, err
+	}
+	acr := &gltf.Accessor{
+		ComponentType: c,
+		Type:          t,
+		Count:         count,
+	}
+	if base != nil {
+		bc, bt, bl, err := accessorType(base)
+		if err != nil {
+			return 0, fmt.Errorf("gltf: invalid sparse base: %w", err)
+		}
+		if bc != c || bt != t {
+			return 0, fmt.Errorf("gltf: sparse base type %T does not match values type %T", base, values)
+		}
+		if bl != count {
+			return 0, fmt.Errorf("gltf: sparse base length %d does not match count %d", bl, count)
+		}
+		ensurePadding(doc)
+		acr.BufferView = gltf.Index(WriteBufferView(doc, target, base))
+	}
+	indicesData, indicesComponentType := sparseIndicesData(indices)
+	ensurePadding(doc)
+	indicesBufferView := WriteBufferView(doc, gltf.TargetNone, indicesData)
+	ensurePadding(doc)
+	valuesBufferView := WriteBufferView(doc, gltf.TargetNone, values)
+	acr.Sparse = &gltf.Sparse{
+		Count: len(indices),
+		Indices: gltf.SparseIndices{
+			BufferView:    indicesBufferView,
+			ComponentType: indicesComponentType,
+		},
+		Values: gltf.SparseValues{
+			BufferView: valuesBufferView,
+		},
+	}
+	if min, max, ok := sparseMinMax(base, count, indices, values); ok {
+		acr.Min = min
+		acr.Max = max
+	}
+	doc.Accessors = append(doc.Accessors, acr)
+	return len(doc.Accessors) - 1, nil
+}
+
+// checkSparseValues validates the sparse accessor invariants and
+// returns the glTF types associated with values.
+func checkSparseValues(count int, indices []uint32, values any) (gltf.ComponentType, gltf.AccessorType, error) {
+	if count < 1 || count > math.MaxUint32 {
+		return 0, 0, fmt.Errorf("gltf: sparse accessor count %d out of range [1, %d]", count, uint64(math.MaxUint32))
+	}
+	if len(indices) == 0 {
+		return 0, 0, errors.New("gltf: sparse accessor requires at least one index")
+	}
+	c, t, l, err := accessorType(values)
+	if err != nil {
+		return 0, 0, fmt.Errorf("gltf: invalid sparse values: %w", err)
+	}
+	if l != len(indices) {
+		return 0, 0, fmt.Errorf("gltf: sparse values length %d does not match indices length %d", l, len(indices))
+	}
+	for i, index := range indices {
+		if index >= uint32(count) {
+			return 0, 0, fmt.Errorf("gltf: sparse index %d out of range [0, %d)", index, count)
+		}
+		if i > 0 && index <= indices[i-1] {
+			return 0, 0, fmt.Errorf("gltf: sparse indices must be strictly increasing, but got %d after %d", index, indices[i-1])
+		}
+	}
+	return c, t, nil
+}
+
+// accessorType returns the glTF types associated with data,
+// converting binary.Type panics into errors.
+func accessorType(data any) (c gltf.ComponentType, t gltf.AccessorType, count int, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("gltf: %v", r)
+		}
+	}()
+	c, t, count = binary.Type(data)
+	return
+}
+
+// sparseIndicesData returns the indices data encoded with the
+// smallest unsigned integer component type that can store
+// the maximum index. indices must not be empty.
+func sparseIndicesData(indices []uint32) (any, gltf.ComponentType) {
+	switch last := indices[len(indices)-1]; {
+	case last <= math.MaxUint8:
+		data := make([]uint8, len(indices))
+		for i, x := range indices {
+			data[i] = uint8(x)
+		}
+		return data, gltf.ComponentUbyte
+	case last <= math.MaxUint16:
+		data := make([]uint16, len(indices))
+		for i, x := range indices {
+			data[i] = uint16(x)
+		}
+		return data, gltf.ComponentUshort
+	default:
+		data := make([]uint32, len(indices))
+		copy(data, indices)
+		return data, gltf.ComponentUint
+	}
+}
+
+// sparseMinMax returns the min and max values of the effective data of a
+// sparse accessor, that is, the base data with the sparse values applied.
+// It returns false if values is not a float32 slice.
+func sparseMinMax(base any, count int, indices []uint32, values any) ([]float64, []float64, bool) {
+	var components int
+	switch values.(type) {
+	case []float32:
+		components = 1
+	case [][2]float32:
+		components = 2
+	case [][3]float32:
+		components = 3
+	case [][4]float32:
+		components = 4
+	default:
+		return nil, nil, false
+	}
+	min := make([]float64, components)
+	max := make([]float64, components)
+	for i := range min {
+		min[i] = math.MaxFloat64
+		max[i] = -math.MaxFloat64
+	}
+	acc := func(el reflect.Value) {
+		for j := 0; j < components; j++ {
+			var f float64
+			if components == 1 {
+				f = el.Float()
+			} else {
+				f = el.Index(j).Float()
+			}
+			min[j] = math.Min(min[j], f)
+			max[j] = math.Max(max[j], f)
+		}
+	}
+	if base == nil {
+		// Elements not overridden by the sparse values are zero.
+		if len(indices) < count {
+			for j := 0; j < components; j++ {
+				min[j] = math.Min(min[j], 0)
+				max[j] = math.Max(max[j], 0)
+			}
+		}
+	} else {
+		v := reflect.ValueOf(base)
+		next := 0
+		for i := 0; i < v.Len(); i++ {
+			if next < len(indices) && indices[next] == uint32(i) {
+				next++
+				continue
+			}
+			acc(v.Index(i))
+		}
+	}
+	v := reflect.ValueOf(values)
+	for i := 0; i < v.Len(); i++ {
+		acc(v.Index(i))
+	}
+	return min, max, true
+}
+
 // WriteBufferView adds a new BufferView to doc
 // and fills the buffer with the data.
 // Returns the index of the new buffer view.
