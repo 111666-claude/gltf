@@ -128,6 +128,30 @@ doc.Scenes[0].Nodes = append(doc.Scenes[0].Nodes, 0)
 gltf.Save(doc, "./test.gltf")
 ```
 
+### Z-up scene geometry view
+
+glTF is Y-up, while many game engines are Z-up. `gltf/modeler` provides a read-only view of a scene's static triangle geometry already expressed in engine coordinates, so node transforms, rotations and normals are not left behind:
+
+```go
+doc, _ := gltf.Open("./foo.gltf")
+scene := 0
+if doc.Scene != nil {
+    scene = *doc.Scene
+}
+view, err := modeler.ReadZUpScene(doc, scene)
+if err != nil {
+    log.Fatal(err)
+}
+for _, prim := range view.Primitives {
+    // prim.Positions / prim.Normals are in Z-up engine coordinates,
+    // prim.Indices is the triangle list, and prim.NodeIndex,
+    // prim.MeshIndex, prim.PrimitiveIndex and prim.NodePath attribute
+    // the instance back to the document.
+}
+```
+
+The conversion is `(x, y, z) -> (x, -z, y)`, so glTF's `(0, 1, 0)` up vector becomes `(0, 0, 1)`. Every mesh instance is expanded separately, normals are transformed with the inverse-transpose of the world matrix (correct under non-uniform and negative scaling), and mirrored instances get reversed triangle winding. The original document is never modified. Unsupported input (malformed indices, illegal hierarchies, skinned or animated nodes, morph targets) is reported as an error rather than silently producing wrong geometry.
+
 ### Data interleaving
 
 The data of the attributes that are stored in a single bufferView may be stored as an Array-Of-Structures, which may produce a rendering perfomance boost in static attributes. `qmuntal/gltf/modeler` facilitates the creation of interleaved accessors and buffer views with the methods [WritePrimitiveAttributes](https://pkg.go.dev/github.com/qmuntal/gltf/modeler#WritePrimitiveAttributes), [WriteAccessorsInterleaved](https://pkg.go.dev/github.com/qmuntal/gltf/modeler#WriteAccessorsInterleaved), and [WriteBufferViewInterleaved](https://pkg.go.dev/github.com/qmuntal/gltf/modeler#WriteBufferViewInterleaved) being the first one the most recommended for creating mesh primitives:
